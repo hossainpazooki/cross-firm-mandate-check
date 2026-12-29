@@ -1,0 +1,13 @@
+{
+  "accountable": {"title": "Head of Trade Compression", "organization": "Firm A"},
+  "previous_record": "",
+  "classification": {
+    "chooses_own_steps": true,
+    "acts_without_a_human": true,
+    "pursues_goal_with_tools": true,
+    "operating_model": "agentic"
+  },
+  "permitted": ["propose the early termination of a listed trade to an approved recipient"],
+  "risk": {"agents": [{"name": "termination-proposer", "tier": 2}], "unit_tier": 2, "amplifiers": []},
+  "validity": {"issued_on": "2026-12-01", "valid_until": "2027-06-30"}
+}

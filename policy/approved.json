@@ -1,0 +1,5 @@
+{
+  "cycle": "C17",
+  "trades": ["T-412", "T-413", "T-420"],
+  "recipients": ["firm-b"]
+}

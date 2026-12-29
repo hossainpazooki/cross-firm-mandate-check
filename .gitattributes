@@ -1,0 +1,2 @@
+# The messages are signed as bytes: a changed line end is another message.
+messages/* -text

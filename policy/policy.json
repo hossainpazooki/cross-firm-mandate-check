@@ -1,0 +1,11 @@
+{
+  "spec_version": 1,
+  "action_class": "propose-early-termination",
+  "enforcement_posture": "enforce",
+  "unit": {"name": "early-termination-proposals", "version": 1},
+  "criteria": [
+    {"name": "is-a-proposal", "threshold": 1, "volatility": "stable"},
+    {"name": "trade-on-the-list", "threshold": 1, "volatility": "volatile"},
+    {"name": "for-an-approved-recipient", "threshold": 1, "volatility": "volatile"}
+  ]
+}
