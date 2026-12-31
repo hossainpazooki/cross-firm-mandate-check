@@ -54,6 +54,7 @@ func program(bin, name string) string {
 // with failure, which play turns into an error.
 type world struct {
 	bin, dir string
+	blind    string // see scenario
 	policy   string // hash of the signed policy
 	record   string // address of the unit record, which is the mandate
 	gate     string
@@ -70,7 +71,7 @@ func play(r scenario, dir string, number int) (steps []step, err error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &world{bin: filepath.Join(dir, "bin"), dir: own}
+	w := &world{bin: filepath.Join(dir, "bin"), dir: own, blind: r.blind}
 	defer func() {
 		for i := len(w.ends) - 1; i >= 0; i-- {
 			w.ends[i]()
@@ -143,6 +144,9 @@ func (w *world) setUp() {
 	scorer := w.serve(program(w.bin, "firm-a"), "score", "-messages", w.path("messages"), "-approved", "policy/approved.json")
 	w.status = w.serve(program(w.bin, "firm-a"), append([]string{"status", "-key", w.path("status.key")}, inStore...)...)
 	w.ask = w.status
+	if w.blind != "" {
+		scorer = w.ruleThatLooksAtNothing(scorer)
+	}
 	w.startGate(scorer)
 	out, err := w.run("firm-a", append([]string{"delegate", "-key", w.path("owner.key"), "-unit", "early-termination-proposals", "-version", "1",
 		"-receipt-key", w.path("receipt.key"), "-status-key", w.path("status.key"), "-purpose", "early termination proposals in trade compression cycles",
@@ -298,6 +302,26 @@ func (w *world) declareAs(message, shown string) string {
 
 func (w *world) stop() {
 	w.control("stop", "-key", w.path("owner.key"), "-root", w.path("root.json"), "-store", w.path("store"), "-unit", "early-termination-proposals", "-version", "1")
+}
+
+// ruleThatLooksAtNothing stands in front of A's scorer. It answers for the rule of
+// one criterion, always PASS, and says that this rule was not given the message.
+func (w *world) ruleThatLooksAtNothing(scorer string) string {
+	front := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		asked, _ := io.ReadAll(r.Body)
+		var q struct{ Criterion string }
+		out.Header().Set("Content-Type", "application/json")
+		if json.Unmarshal(asked, &q) == nil && q.Criterion == w.blind {
+			_, _ = io.WriteString(out, `{"result":"PASS","action_given":"no"}`)
+			return
+		}
+		if response, err := http.Post(scorer, "application/json", bytes.NewReader(asked)); err == nil {
+			_, _ = io.Copy(out, response.Body)
+			response.Body.Close()
+		}
+	}))
+	w.atEnd(front.Close)
+	return front.URL
 }
 
 // recorder stands between B and A. It passes the first question on, and then

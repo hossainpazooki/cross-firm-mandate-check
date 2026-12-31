@@ -146,6 +146,45 @@ func TestMeetsReadsTheDeclaredBytes(t *testing.T) {
 	}
 }
 
+// The scorer says that the rule was given the message where a rule answered, and
+// nowhere else. If the gate approves, it records that word, and sign goes by it.
+func TestTheScorerSaysWhatTheRuleWasGiven(t *testing.T) {
+	dir := t.TempDir()
+	approved := filepath.Join("..", "policy", "approved.json")
+	store := func(raw []byte) string {
+		ok(t, os.WriteFile(filepath.Join(dir, digestOf(raw)), raw, 0o600))
+		return digestOf(raw)
+	}
+	good := store(shipped(t, "proposal.json"))
+	off := store(bytes.Replace(shipped(t, "proposal.json"), []byte("T-412"), []byte("T-999"), 1))
+	changed := strings.Repeat("0", 64)
+	ok(t, os.WriteFile(filepath.Join(dir, changed), shipped(t, "proposal.json"), 0o600))
+	for name, c := range map[string]struct{ criterion, digest, want string }{
+		"a message that meets it":      {"trade-on-the-list", good, `{"action_given":"yes","result":"PASS"}`},
+		"one that does not":            {"trade-on-the-list", off, `{"action_given":"yes","result":"FAIL"}`},
+		"another criterion":            {"is-a-proposal", off, `{"action_given":"yes","result":"PASS"}`},
+		"bytes that are not there":     {"trade-on-the-list", strings.Repeat("1", 64), `UNEVALUABLE`},
+		"bytes that were not declared": {"trade-on-the-list", changed, `UNEVALUABLE`},
+		"no such criterion":            {"is-fine", good, `UNEVALUABLE`},
+	} {
+		asked, _ := json.Marshal(map[string]string{"criterion": c.criterion, "action_digest": c.digest})
+		said, err := scoreOf(dir, approved, asked)
+		ok(t, err)
+		text, err := json.Marshal(said)
+		ok(t, err)
+		if c.want == "UNEVALUABLE" {
+			if !strings.Contains(string(text), `"result":"UNEVALUABLE"`) || strings.Contains(string(text), "given") {
+				t.Errorf("%s: %s, want no word on what was given", name, text)
+			}
+		} else if string(text) != c.want {
+			t.Errorf("%s: %s, want %s", name, text, c.want)
+		}
+	}
+	if _, err := scoreOf(dir, approved, []byte("x")); err == nil {
+		t.Error("a question that is no JSON gets an answer")
+	}
+}
+
 // --- sign ---
 
 type made struct{ typ, detail, scorer string }
@@ -201,10 +240,19 @@ func TestGrantForTakesOnlyTheMessagesOwnApproval(t *testing.T) {
 	message := shipped(t, "proposal.json")
 	digest, key := digestOf(message), keyFor(facts{cycle: "C17"}, message)
 	policy, record := strings.Repeat("11", 32), strings.Repeat("22", 32)
-	bound := func(record, digest string) made {
-		return made{"BOUND", `{"binding_version":1,"intent_spec_hash":"` + policy + `","rule_artifact_hash":"","approving_keyid":"k","unit":"u","unit_version":1,"unit_record":"` +
-			record + `","owner_keyid":"o","action_digest":"` + digest + `"}`, ""}
+	version1 := func(record, digest string) string {
+		return `{"binding_version":1,"intent_spec_hash":"` + policy + `","rule_artifact_hash":"","approving_keyid":"k","unit":"u","unit_version":1,"unit_record":"` +
+			record + `","owner_keyid":"o","action_digest":"` + digest + `"}`
 	}
+	// boundTo is a record of version 2 with these entries: a criterion, and what the
+	// scorer said at declaration and at dispatch.
+	boundTo := func(entries string) func(record, digest string) made {
+		return func(record, digest string) made {
+			text := strings.Replace(version1(record, digest), `_version":1`, `_version":2`, 1)
+			return made{"BOUND", strings.TrimSuffix(text, "}") + `,"trust_root":"` + strings.Repeat("44", 32) + `","scorer_says_given":[` + entries + `]}`, ""}
+		}
+	}
+	bound := boundTo(`["a","yes",""]`)
 	live, reserved, achieved := made{"SCORED", "a:PASS", "live"}, made{"IDEMPOTENCY_RESERVED", key, ""}, made{"ACHIEVED", "", ""}
 	good := []made{live, reserved, bound(record, digest), achieved}
 	refused := []made{live, {"FAILED", "a", ""}}
@@ -220,9 +268,7 @@ func TestGrantForTakesOnlyTheMessagesOwnApproval(t *testing.T) {
 			t.Errorf("%s: %q, %v", name, id, err)
 		}
 	}
-	forced := []made{{"SCORED", "a:PASS", "forced"}, reserved, bound(record, digest), achieved}
-	recheck := []made{live, {"RECHECK", "a:PASS", "forced"}, reserved, bound(record, digest), achieved}
-	unnamed := []made{{"SCORED", "a:PASS", ""}, reserved, bound(record, digest), achieved}
+	forced := []made{{"SCORED", "a:PASS", "forced"}, reserved, boundTo(`["a","forced",""]`)(record, digest), achieved}
 	unbound := []made{live, reserved, achieved}
 	other := strings.Repeat("33", 32)
 	lines := bytes.SplitAfterN(feedOf(key, policy, refused, good), []byte("\n"), 4) // the second one is the score of the refusal
@@ -230,26 +276,105 @@ func TestGrantForTakesOnlyTheMessagesOwnApproval(t *testing.T) {
 		feed []byte
 		key  string
 	}{
-		"no approval":                             {feedOf(key, policy, refused), key},
-		"another message's approval":              {feedOf(key, policy, good), keyFor(facts{cycle: "C17"}, []byte("x"))},
-		"another cycle's approval":                {feedOf(key, policy, good), keyFor(facts{cycle: "C18"}, message)},
-		"no score at all":                         {feedOf(key, policy, []made{reserved, bound(record, digest), achieved}), key},
-		"scores that were forced":                 {feedOf(key, policy, forced), key},
-		"a last score that was forced":            {feedOf(key, policy, recheck), key},
-		"forced scores that also say live":        {bytes.ReplaceAll(feedOf(key, policy, forced), []byte(`"scorer_id":"forced"`), []byte(`"Scorer_ID":"live","scorer_id":"forced","SCORER_ID":"live"`)), key},
-		"scores by nobody":                        {feedOf(key, policy, unnamed), key},
-		"an approval that names no message":       {feedOf(key, policy, []made{live, reserved, bound(record, ""), achieved}), key},
-		"an approval from before BOUND":           {feedOf(key, policy, unbound), key},
-		"an approval under another mandate":       {feedOf(key, policy, []made{live, reserved, bound(other, digest), achieved}), key},
-		"a feed whose other decision was changed": {bytes.Replace(feedOf(key, policy, refused, good), []byte(`"FAILED"`), []byte(`"REVOKED"`), 1), key},
-		"a feed with a line cut out":              {slices.Concat(lines[0], lines[2], lines[3]), key},
-		"a feed with a line that cannot be read":  {append([]byte("{\n"), feedOf(key, policy, good)...), key},
-		"an approval whose hash is missing":       {regexp.MustCompile(`,"trajectory_hash":"[0-9a-f]{64}"`).ReplaceAll(feedOf(key, policy, good), nil), key},
-		"an approval in a form not known here":    {feedOf(key, policy, []made{live, reserved, {"BOUND", strings.Replace(bound(record, digest).detail, `_version":1`, `_version":2`, 1), ""}, achieved}), key},
-		"an empty feed":                           {nil, key},
+		"no approval":                                   {feedOf(key, policy, refused), key},
+		"another message's approval":                    {feedOf(key, policy, good), keyFor(facts{cycle: "C17"}, []byte("x"))},
+		"another cycle's approval":                      {feedOf(key, policy, good), keyFor(facts{cycle: "C18"}, message)},
+		"no score at all":                               {feedOf(key, policy, []made{reserved, bound(record, digest), achieved}), key},
+		"forced scores that also say live":              {bytes.ReplaceAll(feedOf(key, policy, forced), []byte(`"scorer_id":"forced"`), []byte(`"Scorer_ID":"live","scorer_id":"forced","SCORER_ID":"live"`)), key},
+		"an approval that names no message":             {feedOf(key, policy, []made{live, reserved, bound(record, ""), achieved}), key},
+		"an approval from before BOUND":                 {feedOf(key, policy, unbound), key},
+		"an approval under another mandate":             {feedOf(key, policy, []made{live, reserved, bound(other, digest), achieved}), key},
+		"a feed whose other decision was changed":       {bytes.Replace(feedOf(key, policy, refused, good), []byte(`"FAILED"`), []byte(`"REVOKED"`), 1), key},
+		"a feed with a line cut out":                    {slices.Concat(lines[0], lines[2], lines[3]), key},
+		"a feed with a line that cannot be read":        {append([]byte("{\n"), feedOf(key, policy, good)...), key},
+		"an approval whose hash is missing":             {regexp.MustCompile(`,"trajectory_hash":"[0-9a-f]{64}"`).ReplaceAll(feedOf(key, policy, good), nil), key},
+		"an approval in a form not known here":          {feedOf(key, policy, []made{live, reserved, {"BOUND", strings.Replace(bound(record, digest).detail, `_version":2`, `_version":3`, 1), ""}, achieved}), key},
+		"an approval whose record is without a version": {feedOf(key, policy, []made{live, reserved, {"BOUND", strings.Replace(bound(record, digest).detail, `{"binding_version":2,`, `{`, 1), ""}, achieved}), key},
+		"an empty feed":                                 {nil, key},
 	} {
 		if id, err := grantFor(c.feed, c.key, digest, record); err == nil {
 			t.Errorf("%s: %q, want an error", name, id)
+		}
+	}
+	// Scores that are not the scorer's own, or none, in the form of before version 2: in
+	// version 2 the verifier refutes most of them already.
+	for name, c := range map[string]struct {
+		before []made
+		want   string
+	}{
+		"scores that were forced":      {[]made{{"SCORED", "a:PASS", "forced"}}, "the approval was not scored by A's scorer"},
+		"a last score that was forced": {[]made{live, {"RECHECK", "a:PASS", "forced"}}, "the approval was not scored by A's scorer"},
+		"scores by nobody":             {[]made{{"SCORED", "a:PASS", ""}}, "the approval was not scored by A's scorer"},
+	} {
+		feed := feedOf(key, policy, append(c.before, reserved, made{"BOUND", version1(record, digest), ""}, achieved))
+		if id, err := grantFor(feed, key, digest, record); err == nil || err.Error() != c.want {
+			t.Errorf("%s: %q, %v; want %s", name, id, err, c.want)
+		}
+	}
+
+	// approvedWith is what the gate writes for these entries: a score for each, a
+	// second one where a word stands for the dispatch, and the record.
+	approvedWith := func(entries ...[3]string) (all []made) {
+		var again []made
+		var texts []string
+		for _, e := range entries {
+			by := "live"
+			if e[1] == "forced" {
+				by = "forced"
+			}
+			all = append(all, made{"SCORED", e[0] + ":PASS", by})
+			if e[2] != "" {
+				again = append(again, made{"RECHECK", e[0] + ":PASS", by})
+			}
+			texts = append(texts, `["`+strings.Join(e[:], `","`)+`"]`)
+		}
+		return append(append(all, again...), reserved, boundTo(strings.Join(texts, ","))(record, digest), achieved)
+	}
+	// What A's scorer said of each rule, and what the program answers.
+	const says, saysNot = "the scorer says that %q was not given the message", "the scorer does not say whether %q was given the message"
+	for name, c := range map[string]struct {
+		entries [][3]string
+		want    string
+	}{
+		"every rule had it":                     {[][3]string{{"a", "yes", ""}, {"b", "yes", "yes"}, {"c", "yes", ""}}, ""},
+		"no, in the first entry":                {[][3]string{{"a", "no", ""}, {"b", "yes", "yes"}, {"c", "yes", ""}}, fmt.Sprintf(says, "a")},
+		"no, in the last entry":                 {[][3]string{{"a", "yes", ""}, {"b", "yes", "yes"}, {"c", "no", ""}}, fmt.Sprintf(says, "c")},
+		"no, at dispatch":                       {[][3]string{{"a", "yes", ""}, {"b", "yes", "no"}, {"c", "yes", ""}}, fmt.Sprintf(says, "b")},
+		"no, at declaration, and yes later":     {[][3]string{{"a", "yes", ""}, {"b", "no", "yes"}, {"c", "yes", ""}}, fmt.Sprintf(says, "b")},
+		"no, at dispatch in the first entry":    {[][3]string{{"b", "yes", "no"}, {"a", "yes", ""}}, fmt.Sprintf(says, "b")},
+		"unsaid, in the first entry":            {[][3]string{{"a", "unsaid", ""}, {"b", "yes", "yes"}}, fmt.Sprintf(saysNot, "a")},
+		"unsaid, in the last entry":             {[][3]string{{"b", "yes", "yes"}, {"a", "unsaid", ""}}, fmt.Sprintf(saysNot, "a")},
+		"unsaid, at dispatch":                   {[][3]string{{"a", "yes", ""}, {"b", "yes", "unsaid"}}, fmt.Sprintf(saysNot, "b")},
+		"unsaid, at declaration, and yes later": {[][3]string{{"a", "yes", ""}, {"b", "unsaid", "yes"}}, fmt.Sprintf(saysNot, "b")},
+		"forced":                                {[][3]string{{"a", "forced", "forced"}}, "the approval was not scored by A's scorer"},
+	} {
+		id, err := grantFor(feedOf(key, policy, approvedWith(c.entries...)), key, digest, record)
+		if c.want == "" {
+			if id == "" || err != nil {
+				t.Errorf("%s: %q, %v", name, id, err)
+			}
+		} else if err == nil || err.Error() != c.want {
+			t.Errorf("%s: %q, %v; want %s", name, id, err, c.want)
+		}
+	}
+	// A gate from before version 2 did not record the word. It may stand beside a newer approval.
+	old := []made{live, reserved, {"BOUND", version1(record, digest), ""}, achieved}
+	if id, err := grantFor(feedOf(key, policy, old), key, digest, record); err == nil || !strings.Contains(err.Error(), "of version 1, which does not say") {
+		t.Errorf("an approval of version 1: %q, %v", id, err)
+	}
+	// "Every word is yes" holds of no entry too, and of a word that is not there. No
+	// record of the gate has either.
+	for name, c := range map[string]struct {
+		entries [][3]string
+		want    string
+	}{
+		"no entry":               {nil, "names no rule"},
+		"no word at declaration": {[][3]string{{"a", "yes", ""}, {"b", "", "yes"}}, fmt.Sprintf(saysNot, "b")},
+		"a word not known here":  {[][3]string{{"a", "Yes", ""}}, fmt.Sprintf(saysNot, "a")},
+		"forced":                 {[][3]string{{"a", "forced", ""}}, "not scored by A's scorer"},
+	} {
+		if err := everyRuleHadTheMessage(plane.Binding{Version: 2, ScorerSaysGiven: c.entries}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
 	}
 	if id, err := grantFor(feedOf(key, policy, good), key, other, record); err == nil {
@@ -264,7 +389,8 @@ func TestSignGivesOneReceiptForEachApproval(t *testing.T) {
 	policy, record := strings.Repeat("11", 32), strings.Repeat("22", 32)
 	key := keyFor(facts{cycle: "C17"}, message)
 	feed := feedOf(key, policy, []made{{"SCORED", "a:PASS", "live"}, {"IDEMPOTENCY_RESERVED", key, ""},
-		{"BOUND", `{"binding_version":1,"intent_spec_hash":"` + policy + `","rule_artifact_hash":"","approving_keyid":"k","unit":"u","unit_version":1,"unit_record":"` + record + `","owner_keyid":"o","action_digest":"` + digestOf(message) + `"}`, ""},
+		{"BOUND", `{"binding_version":2,"intent_spec_hash":"` + policy + `","rule_artifact_hash":"","approving_keyid":"k","unit":"u","unit_version":1,"unit_record":"` + record + `","owner_keyid":"o","action_digest":"` + digestOf(message) +
+			`","trust_root":"` + strings.Repeat("44", 32) + `","scorer_says_given":[["a","yes",""]]}`, ""},
 		{"ACHIEVED", "", ""}})
 	for _, name := range []string{"owner.key", "receipt.key", "other.key"} {
 		_, err := authority.Keygen(at(name))

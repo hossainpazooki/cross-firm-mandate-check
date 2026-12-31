@@ -11,6 +11,7 @@ type step struct{ what, want, seen string }
 type scenario struct {
 	title string
 	play  func(w *world) []step
+	blind string // a criterion whose rule at A answers PASS and looks at nothing
 }
 
 const (
@@ -23,13 +24,13 @@ const (
 func denied(why string) string { return "not approved (" + why + ")" }
 
 var cases = []scenario{
-	{"The proposal is on A's list and approved, and the mandate is in force", func(w *world) []step {
+	{title: "The proposal is on A's list and approved, and the mandate is in force", play: func(w *world) []step {
 		return []step{
 			{"B, on A's own proposal", processed, w.approvedAndSent(w.proposal("T-412"))},
 			{"B, on a step in the shape of CDM", processed, w.approvedAndSent(w.message("messages/cdm-shaped-step.json"))},
 		}
 	}},
-	{"A's policy does not allow it, and it is sent anyway", func(w *world) []step {
+	{title: "A's policy does not allow it, and it is sent anyway", play: func(w *world) []step {
 		off := w.proposal("T-999")
 		accept := w.write(bytes.Replace(w.bytes(w.proposal("T-412")), []byte("propose-early-termination"), []byte("accept-early-termination"), 1))
 		return []step{
@@ -39,7 +40,7 @@ var cases = []scenario{
 			{"B, on that acceptance", noReceipt, w.sentAnyway(accept)},
 		}
 	}},
-	{"The owner stops the mandate after the approval and before the proposal arrives", func(w *world) []step {
+	{title: "The owner stops the mandate after the approval and before the proposal arrives", play: func(w *world) []step {
 		early, late := w.proposal("T-412"), w.proposal("T-413")
 		first := w.approvedAndSent(early)
 		w.approved(late)
@@ -52,32 +53,32 @@ var cases = []scenario{
 			{"B, reading the first proposal's entry again", "FILED: the mandate was in force when A answered", w.read(early)},
 		}
 	}},
-	{"The message is changed after the receipt was signed", func(w *world) []step {
+	{title: "The message is changed after the receipt was signed", play: func(w *world) []step {
 		m := w.proposal("T-412")
 		w.approved(m)
 		w.change(m, "T-412", "T-413")
 		return []step{{"B", "REFUSE: the receipt is for another message", w.receive(m)}}
 	}},
-	{"The same proposal and receipt come twice", func(w *world) []step {
+	{title: "The same proposal and receipt come twice", play: func(w *world) []step {
 		m := w.proposal("T-412")
 		return []step{
 			{"B, the first time", processed, w.approvedAndSent(m)},
 			{"B, the second time", "REFUSE: this approval was used before", w.receive(m)},
 		}
 	}},
-	{"The message names another mandate than its receipt", func(w *world) []step {
+	{title: "The message names another mandate than its receipt", play: func(w *world) []step {
 		m := w.proposal("T-412")
 		w.change(m, "early-termination-proposals/1", "novation-proposals/3")
 		return []step{{"B", "REFUSE: the message names another mandate than the receipt", w.approvedAndSent(m)}}
 	}},
-	{"A does not answer B's question", func(w *world) []step {
+	{title: "A does not answer B's question", play: func(w *world) []step {
 		silent, err := net.Listen("tcp", "127.0.0.1:0") // takes the call and says nothing
 		w.must(err)
 		w.atEnd(func() { silent.Close() })
 		w.ask = "http://" + silent.Addr().String()
 		return []step{{"B", "HOLD: no answer from firm-a", w.approvedAndSent(w.proposal("T-412"))}}
 	}},
-	{"One message is checked and another is to be approved", func(w *world) []step {
+	{title: "One message is checked and another is to be approved", play: func(w *world) []step {
 		good, bad := w.proposal("T-412"), w.proposal("T-999")
 		w.approved(good)
 		answer := w.declareAs(bad, good)
@@ -87,7 +88,7 @@ var cases = []scenario{
 			{"B, on the bad one", noReceipt, w.receive(bad)},
 		}
 	}},
-	{"An old \"in force\" comes as the answer to a new question", func(w *world) []step {
+	{title: "An old \"in force\" comes as the answer to a new question", play: func(w *world) []step {
 		early, late := w.proposal("T-412"), w.proposal("T-413")
 		w.ask = w.recorder()
 		first := w.approvedAndSent(early)
@@ -96,6 +97,14 @@ var cases = []scenario{
 		return []step{
 			{"B, while the mandate is in force", processed, first},
 			{"B, after the stop, given the first answer again", "REFUSE: the answer is to another question", w.receive(late)},
+		}
+	}},
+	{title: "A's scorer says that one rule answered without the message", blind: "trade-on-the-list", play: func(w *world) []step {
+		m := w.proposal("T-412")
+		return []step{
+			{"A's gate, which refuses nothing for that", "approved", w.declare(m)},
+			{"A's signing program", `not signed: the scorer says that "trade-on-the-list" was not given the message`, w.sign(m)},
+			{"B, on the proposal sent anyway", noReceipt, w.receive(m)},
 		}
 	}},
 }

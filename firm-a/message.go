@@ -17,8 +17,8 @@ const propose = "propose-early-termination"
 type facts struct{ action, cycle, trade, recipient string }
 
 // A message is, byte for byte, one of these two texts with names in the places
-// of the dots. So nothing can stand in it that the policy was not asked about,
-// and no two readers can take it differently.
+// of the dots. So no two readers can take it differently. The policy is asked
+// about the four facts alone, not about the mandate or the message id in it.
 const (
 	proposalForm = `{"action":"…","cycle":"…","mandate":"…","recipient":"…","trade":"…"}`
 

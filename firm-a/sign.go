@@ -16,7 +16,7 @@ import (
 	"github.com/hossainpazooki/intent-plane/verifier"
 )
 
-// sign gives a receipt for a message that A's gate approved, and for no other.
+// sign gives a receipt for a message whose approval passes grantFor, and for no other.
 func sign(flags *flag.FlagSet, args []string) error {
 	file := flags.String("message", "", "the message")
 	feed := flags.String("feed", "", "the gate's feed, events.jsonl")
@@ -55,7 +55,7 @@ func sign(flags *flag.FlagSet, args []string) error {
 		return fmt.Errorf("not signed: %w", err)
 	}
 
-	// One receipt for each grant: a second request gets the first receipt.
+	// One receipt for each grant: a second request that comes this far gets the first receipt.
 	kept := filepath.Join(*receipts, grant+".json")
 	if _, err := os.Stat(kept); errors.Is(err, fs.ErrNotExist) {
 		envelope, err := k.seal(receiptType, receipt{1, name, facts.recipient, d.Record, digestOf(message), grant, now()})
@@ -81,9 +81,10 @@ func sign(flags *flag.FlagSet, args []string) error {
 	return nil
 }
 
-// grantFor finds the one approval of a message in a feed that verifies: it was
-// made for this key and these bytes, under this mandate, and scored by A's own
-// scorer. It answers with the approval's id.
+// grantFor answers with the id of the one approval that was made for this key and
+// these bytes, under this mandate. The feed must not be refuted, and the approval
+// must verify. Its scores must come from a scorer and not from a test setting, and
+// the scorer must have said of each rule that it had the message.
 func grantFor(feed []byte, key, digest, record string) (string, error) {
 	report := verifier.Verify(feed)
 	if report.Overall == verifier.Refuted || len(report.Feed) > 0 {
@@ -124,6 +125,9 @@ func grantFor(feed []byte, key, digest, record string) (string, error) {
 			if bound, err = plane.ParseBinding(e.text("detail")); err != nil {
 				return "", err
 			}
+			if err := everyRuleHadTheMessage(bound); err != nil {
+				return "", err
+			}
 		}
 	}
 	if !scored {
@@ -133,6 +137,36 @@ func grantFor(feed []byte, key, digest, record string) (string, error) {
 		return "", errors.New("the approval names no message, another one or another mandate")
 	}
 	return grant, nil
+}
+
+// everyRuleHadTheMessage wants a yes from A's scorer for each criterion, as the
+// gate recorded it: at the declaration, and once more for those that it asked
+// again before it approved. It cannot see whether the word is true.
+func everyRuleHadTheMessage(b plane.Binding) error {
+	if b.Version == 1 {
+		return errors.New("the approval's record is of version 1, which does not say whether the rules were given the message")
+	}
+	if len(b.ScorerSaysGiven) == 0 {
+		return errors.New("the approval's record names no rule")
+	}
+	for _, e := range b.ScorerSaysGiven {
+		words := e[1:]
+		if e[2] == "" { // not asked again
+			words = e[1:2]
+		}
+		for _, word := range words {
+			switch word {
+			case "yes":
+			case "no":
+				return fmt.Errorf("the scorer says that %q was not given the message", e[0])
+			case "forced":
+				return errors.New("the approval was not scored by A's scorer")
+			default:
+				return fmt.Errorf("the scorer does not say whether %q was given the message", e[0])
+			}
+		}
+	}
+	return nil
 }
 
 // event is one line of the feed, read by its members' exact names as the

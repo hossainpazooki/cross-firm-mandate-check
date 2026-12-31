@@ -18,25 +18,31 @@ func score(flags *flag.FlagSet, args []string) error {
 	if err := parse(flags, args); err != nil {
 		return err
 	}
-	return serve("/ml/evaluate", func(body []byte) (any, error) {
-		var q struct {
-			Criterion    string `json:"criterion"`
-			ActionDigest string `json:"action_digest"`
-		}
-		if err := json.Unmarshal(body, &q); err != nil {
-			return nil, err
-		}
-		met, err := meets(*messages, *approved, q.Criterion, q.ActionDigest)
-		switch {
-		case err != nil:
-			return map[string]string{"result": "UNEVALUABLE", "basis": err.Error()}, nil
-		case met:
-			return map[string]string{"result": "PASS"}, nil
-		}
-		return map[string]string{"result": "FAIL"}, nil
-	})
+	return serve("/ml/evaluate", func(body []byte) (any, error) { return scoreOf(*messages, *approved, body) })
 }
 
+// scoreOf answers one question. A rule that says PASS or FAIL here was given the
+// message, and the answer says so. If the gate approves, it records that word, and
+// sign goes by it.
+func scoreOf(messages, approved string, body []byte) (map[string]string, error) {
+	var q struct {
+		Criterion    string `json:"criterion"`
+		ActionDigest string `json:"action_digest"`
+	}
+	if err := json.Unmarshal(body, &q); err != nil {
+		return nil, err
+	}
+	met, err := meets(messages, approved, q.Criterion, q.ActionDigest)
+	switch {
+	case err != nil: // no rule answered
+		return map[string]string{"result": "UNEVALUABLE", "basis": err.Error()}, nil
+	case met:
+		return map[string]string{"result": "PASS", "action_given": "yes"}, nil
+	}
+	return map[string]string{"result": "FAIL", "action_given": "yes"}, nil
+}
+
+// meets gives a rule's answer on the message, or an error if no rule was asked.
 func meets(messages, approved, criterion, digest string) (bool, error) {
 	message, err := os.ReadFile(filepath.Join(messages, digest))
 	if err != nil {

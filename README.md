@@ -16,7 +16,7 @@ With Go 1.26:
 go run .
 ```
 
-This builds both firms' programs and a real gate, plays nine cases on your machine, and compares every answer with the expected one. It exits with an error if one differs.
+This builds both firms' programs and a real gate, plays ten cases on your machine, and compares every answer with the expected one. It exits with an error if one differs.
 
 ```text
 ...
@@ -34,8 +34,12 @@ This builds both firms' programs and a real gate, plays nine cases on your machi
 7. A does not answer B's question
    ok  B -> HOLD: no answer from firm-a
 ...
+10. A's scorer says that one rule answered without the message
+   ok  A's gate, which refuses nothing for that -> approved
+   ok  A's signing program -> not signed: the scorer says that "trade-on-the-list" was not given the message
+   ok  B, on the proposal sent anyway -> REFUSE: no receipt
 
-9 cases, 21 answers, each as expected
+10 cases, 24 answers, each as expected
 ```
 
 `go run . -keep` leaves the folder with every file of the run.
@@ -51,6 +55,9 @@ This builds both firms' programs and a real gate, plays nine cases on your machi
 | 7. A does not answer B's question | HOLD: no answer from firm-a |
 | 8. One message is checked and another is to be approved | REFUSE: no receipt |
 | 9. An old "in force" comes as the answer to a new question | REFUSE: the answer is to another question |
+| 10. A's scorer says that one rule answered without the message | REFUSE: no receipt |
+
+The approval in case 10 used the message's key. So this exact message never gets a receipt from that gate, not even when the rule is mended.
 
 - **PROCESS** sends the proposal to a person at B for review. It does not accept the proposal.
 - **HOLD** means that B could not finish its check: A did not answer, or A answered that it cannot tell the mandate's status, or B could not read or write a file it needs. A receipt that is not there is a REFUSE.
@@ -62,8 +69,8 @@ A's list is [`policy/approved.json`](policy/approved.json): the cycle, the trade
 
 B is given one thing by hand: the public key of the mandate's owner. With it B verifies the owner's signature on a *delegation*, which names two more keys for this mandate: one signs receipts, the other signs status answers. The page on [the statements](docs/statements.md) lists every member. `firm-b/` is a Go module of its own, and its `go.mod` requires no other.
 
-1. A's service fixes the bytes of the message and gives their digest to A's gate. For each criterion of the policy, the gate asks A's scorer whether the message meets it. The scorer finds the message by its digest, refuses any other bytes, and reads the action, the cycle, the trade, and the recipient from the message itself. It takes a message in one of two exact forms and refuses one with anything more. If the gate approves, it records the approval with the digest.
-2. A's signing program looks for that approval in the gate's log. It refuses to sign if the log is refuted, or unless the log marks every score of that approval as the scorer's own and not forced by a test setting. A's service sends B the message with the signed receipt.
+1. A's service fixes the bytes of the message and gives their digest to A's gate. For each criterion of the policy, the gate asks A's scorer whether the message meets it. The scorer finds the message by its digest, refuses any other bytes, and reads the action, the cycle, the trade, and the recipient from the message itself. It takes a message in one of two exact forms and refuses one with anything more. With the answer of a rule it also says that the rule was given the message. (In case 10 a stand-in for one rule answers without looking, and says so.) If the gate approves, it records the approval with the digest and with what the scorer said.
+2. A's signing program looks for that approval in the gate's log. It refuses to sign if the log is refuted or the approval does not verify, or unless the log marks every score of that approval as a scorer's answer and not forced by a test setting. It also refuses unless the scorer said of every rule, each time that the gate asked, that it was given the message. A's service sends B the message with the signed receipt.
 3. B verifies the receipt's signature. It checks that the receipt is for B, for the delegation's mandate, and for the digest of these exact bytes, and that B has not filed this approval before. If the message names a mandate at its top level, it has to be the same one. A message need not name any.
 4. B asks A whether the mandate is in force. The question holds B's name, the mandate, the message's digest, and 32 new random bytes. A's signed answer has to repeat all four.
 5. If the answer says "in force", B files the message, the receipt, the delegation, the question, and the answer for review. There is one file for each approval, and it stays, so an approval is used once.
@@ -74,7 +81,8 @@ B is given one thing by hand: the public key of the mandate's owner. With it B v
 ## What the demo does not show
 
 - That A's gate wrote its log, or which service at A sent the message. Someone who can write to the log can make an approval that A's signing program accepts.
-- That a stop stays. It is a file in A's own store. Someone who can write to the store can take it away, and A then signs "in force" again.
+- That A's rules had the message, or read it. A's scorer says that they had it, and A's signing program goes by its word. The receipt tells B nothing of that.
+- That a stop stays. It is two files in A's own store. Someone who can write to the store can take both away, and A then signs "in force" again.
 - That only the owner can stop a mandate. Another key that A trusts can revoke its policies, and A then answers "stopped".
 - That A's policy is sound
 - How the owner's key reached B, or what someone could do with a stolen or withdrawn key of A's
@@ -85,6 +93,10 @@ B is given one thing by hand: the public key of the mandate's owner. With it B v
 - Conformance with the Common Domain Model (CDM). Case 1 also plays a message shaped like a CDM step. Nothing checks the step against CDM.
 
 All keys are test keys.
+
+## Going on with the files of an earlier run
+
+Each run starts fresh, so there is nothing to carry over from an earlier version. If you go on with the files of an earlier run, first use the old signing program for the approvals that still wait for a receipt, and keep the signed receipts: the new one refuses an approval of an older gate, even one that was signed before. Then start the new scorer before the new gate: with an older scorer behind the new gate nothing is said of the message, nothing is signed, and the key is used up. intent-plane describes the rest: [what a store from before v0.1.2 needs](https://github.com/hossainpazooki/intent-plane/blob/593f74208e2e7196a255378e0d996d76e774edb7/README.md#updating-from-v011-or-earlier), and [the order for the approval's new record](https://github.com/hossainpazooki/intent-plane/blob/593f74208e2e7196a255378e0d996d76e774edb7/docs/integration.md#what-an-approval-says-of-its-content-2026-12-31).
 
 ## License
 

@@ -1,4 +1,4 @@
-// Command cross-firm-mandate-check plays nine cases between two fictional firms
+// Command cross-firm-mandate-check plays ten cases between two fictional firms
 // against a real intent-plane gate, and says of each answer whether it was the
 // expected one.
 //
